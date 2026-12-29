@@ -20,7 +20,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                                    id=17, text="https://t.me/c/123/5-7", reply_text=AsyncMock())
         self.send = AsyncMock(return_value=SimpleNamespace(id=100))
         for mock in (patch.object(main.db, "jobs", self.jobs),
-                     patch.multiple(main, LOGIN_SYSTEM=False, BeastXUser=object(),
+                     patch.multiple(main, LOGIN_SYSTEM=False, shared_user=object(),
                                     WAITING_TIME=0, handle_private=self.send)):
             mock.start()
             self.addCleanup(mock.stop)

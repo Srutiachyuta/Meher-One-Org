@@ -51,7 +51,7 @@ API_HASH = required_env("API_HASH")
 ADMINS = int(required_env("ADMINS"))
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
 DB_URI = required_env("DB_URI")
-DB_NAME = os.environ.get("DB_NAME", "beastxsavecontentbot").strip() or "beastxsavecontentbot"
+DB_NAME = os.environ.get("DB_NAME", "").strip() or "meheroneorg"
 WAITING_TIME = int(os.environ.get("WAITING_TIME", "10"))
 ERROR_MESSAGE = str(os.environ.get("ERROR_MESSAGE", "True")).lower() in ("true", "1", "yes", "on")
 
@@ -114,10 +114,10 @@ db.jobs = db.db["transfers_" + str(int(BOT_TOKEN.split(":")[0]))]
 # Meher One Org Account Session
 # =========================
 if STRING_SESSION and not LOGIN_SYSTEM:
-    BeastXUser = Client("beastx", api_id=API_ID, api_hash=API_HASH, session_string=STRING_SESSION)
-    BeastXUser.start()
+    shared_user = Client("meheroneorg", api_id=API_ID, api_hash=API_HASH, session_string=STRING_SESSION)
+    shared_user.start()
 else:
-    BeastXUser = None
+    shared_user = None
 
 # =========================
 # Help Text
@@ -308,12 +308,12 @@ forwarding = Forwarding(db.db, run_download)
 async def save(client: Client, message: Message, target=None, *, job=None, preferred=None):
     # Joining chat
     if ("https://t.me/+" in message.text or "https://t.me/joinchat/" in message.text) and LOGIN_SYSTEM == False:
-        if BeastXUser is None:
+        if shared_user is None:
             await client.send_message(message.chat.id, "String Session is not Set", reply_to_message_id=message.id)
             return
         try:
             try:
-                await BeastXUser.join_chat(message.text)
+                await shared_user.join_chat(message.text)
             except Exception as e: 
                 await client.send_message(message.chat.id, f"Error : {e}", reply_to_message_id=message.id)
                 return
@@ -356,10 +356,10 @@ async def save(client: Client, message: Message, target=None, *, job=None, prefe
             except Exception:
                 return await message.reply("Unable to connect to your account. Please check /status and try again.", reply_markup=keys([HOME, ACCOUNT]))
         else:
-            if BeastXUser is None:
+            if shared_user is None:
                 await client.send_message(message.chat.id, f"**String Session is not Set**", reply_to_message_id=message.id)
                 return
-            acc = BeastXUser
+            acc = shared_user
 				
         batch_temp.IS_BATCH[message.from_user.id] = False
         state = job.data
@@ -686,7 +686,7 @@ async def login_command(bot: Client, message: Message):
     if phone_number_msg.text=='/cancel':
         return await phone_number_msg.reply('<b>process cancelled !</b>')
     phone_number = phone_number_msg.text
-    client = Client("beastx_login", api_id=api_id, api_hash=api_hash, in_memory=True)
+    client = Client("meheroneorg_login", api_id=api_id, api_hash=api_hash, in_memory=True)
     await client.connect()
     await phone_number_msg.reply("Sending OTP...")
     try:
@@ -723,7 +723,7 @@ async def login_command(bot: Client, message: Message):
     try:
         user_data = await db.get_session(message.from_user.id)
         if user_data is None:
-            uclient = Client("beastx_verify", session_string=string_session, api_id=api_id, api_hash=api_hash, in_memory=True)
+            uclient = Client("meheroneorg_verify", session_string=string_session, api_id=api_id, api_hash=api_hash, in_memory=True)
             await uclient.connect()
             await db.set_session(message.from_user.id, session=string_session)
             await db.set_api_id(message.from_user.id, api_id=api_id)
@@ -839,7 +839,7 @@ __note that space in between doesn't matter__"""
 class Bot(ParallelUpload, Client):
     def __init__(self):
         super().__init__(
-            "beastx",
+            "meheroneorg",
             api_id=API_ID,
             api_hash=API_HASH,
             bot_token=BOT_TOKEN,

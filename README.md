@@ -1,17 +1,12 @@
-# BeastX Save Restricted Bot
+# Meher One Org
 
 A customized and reorganized Telegram bot for saving/retrieving Telegram content through post links.
 
 ---
 
-## BeastX
-
-This distribution has been reorganized into a simpler structure and branded as **BeastX**.
-
 ### Official Links
 
-- Update Channel: **@Beastx_Bots**
-- Support: **@Beastx_Support**
+- Support: **[@Meher_284](https://t.me/Meher_284)**
 - Developer / Maintainer of this customized build: **@Godmrunal**
 
 ## Credits & Attribution
@@ -19,16 +14,16 @@ This distribution has been reorganized into a simpler structure and branded as *
 This project is based on existing open-source work. Upstream attribution is retained here for the previous modification/source.
 
 - **Previous modification/source attribution:** Tech VJ / VJBots
-- **BeastX customization, reorganization and branding:** [@Godmrunal](https://github.com/Godmrunal)
+- **Previous customization, reorganization and branding:** [@Godmrunal](https://github.com/Godmrunal)
 
-The BeastX customization does not claim ownership of the upstream code.
+This project does not claim ownership of the upstream code.
 
 ---
 
 ## Project Structure
 
 ```text
-BeastX/
+Meher One Org/
 ├── main.py
 ├── app.py
 ├── requirements.txt
@@ -41,7 +36,7 @@ BeastX/
 └── README.md
 ```
 
-The previous `beastx/` and `database/` packages were consolidated into **`main.py`**.
+The bot and database setup are in **`main.py`**.
 
 **Telegram session files, virtual environments, `.env` files and other secrets are intentionally excluded from this repository.**
 
@@ -58,7 +53,7 @@ Copy `.env.example` as a reference and configure the variables in your hosting p
 | `API_HASH` | Yes | Telegram API hash |
 | `ADMINS` | Yes | Telegram user ID allowed to use `/broadcast` |
 | `DB_URI` | Yes | MongoDB connection URI |
-| `DB_NAME` | No | MongoDB database name; default: `beastxsavecontentbot` |
+| `DB_NAME` | No | Defaults to `meheroneorg` for new installations. Before upgrading, explicitly set this to the existing database name to retain access to logins and transfer progress. |
 | `LOGIN_SYSTEM` | No | `True` enables `/login`; default: `True` |
 | `STRING_SESSION` | Conditional | Required when `LOGIN_SYSTEM=False` |
 | `CHANNEL_ID` | No | Optional channel ID used by the project configuration |
@@ -152,11 +147,11 @@ https://t.me/c/xxxx/101-120
 
 ## 🚀 Free Deployment on Koyeb
 
-You can deploy BeastX for free on **Koyeb** using your GitHub repository and environment variables.
+You can deploy Meher One Org on **Koyeb** using your GitHub repository and environment variables.
 
 ### YouTube Deployment Tutorial
 
-📺 **Deploy BeastX on Koyeb for Free — Full Setup Tutorial**
+📺 **Deploy Meher One Org on Koyeb — Full Setup Tutorial**
 
 > 🎥 YouTube tutorial link will be added here.
 
