@@ -23,8 +23,13 @@ class Job:
         self.data = dict(self.key, link=link, message_id=message_id, target=target,
                          saved=0, copied=0, pending_copy=None, forward=target is not None,
                          paused=False, expires=time.time() + LEASE)
+        insert = asyncio.ensure_future(self.collection.insert_one(self.data))
         try:
-            await self.collection.insert_one(self.data)
+            await asyncio.shield(insert)
+        except asyncio.CancelledError:
+            # MongoDB can finish an insert after cancellation. Let stop() delete it last.
+            await asyncio.gather(insert, return_exceptions=True)
+            raise
         except DuplicateKeyError:
             return False
         return True

@@ -13,6 +13,66 @@ with patch.dict(os.environ, BOT_TOKEN="1:test", API_ID="1", API_HASH="test",
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_safe_download_path(self):
+        video = SimpleNamespace(file_name="Simplification_&_Approximation_4_Understanding_Indices/Powers_with.mkv")
+        msg = SimpleNamespace(video=video)
+        folder = os.path.abspath("downloads") + os.sep
+        for _ in range(2):
+            path = main.download_path(folder, msg, "Video")
+            self.assertEqual(os.path.dirname(path), os.path.normpath(folder))
+            self.assertTrue(path.endswith("Indices_Powers_with.mkv"))
+        video.file_name = "../..\\folder/" + "ह" * 120 + ".mkv"
+        path = main.download_path(folder, msg, "Video")
+        self.assertEqual(os.path.dirname(path), os.path.normpath(folder))
+        self.assertLessEqual(len(os.path.basename(path).encode()), 240)
+        self.assertTrue(path.endswith(".mkv"))
+
+    async def test_restart_admin_only(self):
+        with patch.object(main.os, "execv") as restart:
+            await main.restart_bot(self.bot, self.msg)
+            restart.assert_not_called()
+            self.msg.from_user.id = self.msg.chat.id = main.ADMINS
+            await main.restart_bot(self.bot, self.msg)
+            restart.assert_called_once_with(main.sys.executable, [main.sys.executable, *main.sys.argv])
+
+    async def test_cancel_paused_and_send_new_link(self):
+        self.send.side_effect = RuntimeError("offline")
+        await main.run_download(self.bot, self.msg)
+        self.msg.text = "https://t.me/c/123/9"
+        await main.save(self.bot, self.msg)
+        button = self.msg.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.callback_data, "ui:stop")
+        query = SimpleNamespace(from_user=self.msg.from_user, message=self.msg,
+                                data=button.callback_data, answer=AsyncMock())
+        with patch.object(main.menu, "show", AsyncMock()):
+            await main.menu.click(self.bot, query)
+        self.send.side_effect = None
+        await main.save(self.bot, self.msg)
+        req = main.forwarding.pending[42]
+        query.data = f"post:{req.token}:private"
+        self.msg.edit_reply_markup = AsyncMock()
+        await main.forwarding.click(self.bot, query)
+        self.assertEqual(self.send.await_args.args[-1], 9)
+        self.assertIsNone(await self.jobs.find_one({}))
+
+    async def test_cancel_during_insert(self):
+        started = asyncio.Event()
+        insert = self.jobs.insert_one
+
+        async def delayed(doc):
+            started.set()
+            await asyncio.sleep(0.05)
+            return await insert(doc)
+
+        with patch.object(self.jobs, "insert_one", delayed):
+            task = asyncio.create_task(main.run_download(self.bot, self.msg))
+            await asyncio.wait_for(started.wait(), 2)
+            await main.send_cancel(self.bot, self.msg)
+            await task
+        self.assertIsNone(await self.jobs.find_one({}))
+        await main.run_download(self.bot, self.msg)
+        self.assertEqual(self.send.await_count, 3)
+
     def setUp(self):
         self.jobs = AsyncMongoMockClient().test.jobs
         self.bot = AsyncMock()

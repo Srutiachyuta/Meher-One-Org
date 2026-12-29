@@ -2,6 +2,7 @@
 # Original project credits are documented in README.md.
 
 import os
+import sys
 import asyncio
 import datetime
 import time
@@ -21,7 +22,7 @@ from credits import branded_copy
 from transfer_speed import CLIENT_OPTIONS, background_progress
 from transfer_control import transfers
 from parallel_media import ParallelUpload
-from menu import Menu, HOME, FORWARD, ACCOUNT, keys, publish_commands
+from menu import Menu, HOME, FORWARD, ACCOUNT, STOP, keys, publish_commands
 from pyrogram.errors import (
     FloodWait, UserIsBlocked, InputUserDeactivated, UserAlreadyParticipant,
     InviteHashExpired, UsernameNotOccupied, InputUserDeactivated,
@@ -157,9 +158,6 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
 class batch_temp(object):
     IS_BATCH = {}
 
-menu = Menu(db, ADMINS, LOGIN_SYSTEM, batch_temp.IS_BATCH)
-
-
 async def report_progress(current, total, message, stage):
     if not total:
         return
@@ -239,13 +237,26 @@ async def auto_copy(client, message, sent_id, target):
         await message.reply_text(f"Unable to forward to `{target}`. Forwarding has stopped for this request. Check admin and posting rights.", reply_markup=keys([HOME, FORWARD]))
         return False
 
+async def restart_bot(client, message):
+    if message.from_user.id != ADMINS or message.chat.id != ADMINS:
+        return
+    await message.reply_text("Restarting the bot. Active transfers may take a minute to resume.")
+    try:
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    except OSError:
+        logging.exception("Bot restart failed")
+        await message.reply_text("Restart failed. Check the server logs.")
+
+
+async def unfinished_transfer(message):
+    await message.reply_text("Use /continue to resume your saved transfer, or cancel it and send the new link again.",
+                             reply_markup=keys([STOP]))
+
+
 # cancel command
 @Client.on_message(filters.command(["cancel"]))
 async def send_cancel(client: Client, message: Message):
-    pending = forwarding.pending.pop(message.from_user.id, None)
     result = await menu.stop(message.from_user.id)
-    if pending and result == "There is no active transfer.":
-        return await message.reply_text("Request cancelled.", reply_markup=keys([HOME]))
     await message.reply_text(result, reply_markup=keys([HOME]))
 
 async def run_download(client, message, target=None, *, resume=False, automatic=False):
@@ -266,7 +277,7 @@ async def run_download(client, message, target=None, *, resume=False, automatic=
             if automatic:
                 message.id = job.data["message_id"]
         elif not await job.create(str(message.text).strip(), message.id, target):
-            return await message.reply_text("You have an unfinished transfer. Use /continue or /cancel first.")
+            return await unfinished_transfer(message)
 
         async def deliver():
             if resume:
@@ -283,7 +294,8 @@ async def run_download(client, message, target=None, *, resume=False, automatic=
             batch_temp.IS_BATCH[uid] = True
         if job.data is not None:
             await job.update(paused=True, expires=0)
-            await message.reply_text("Transfer paused. Use /continue to retry or /cancel to discard it.")
+            await message.reply_text("Transfer paused. Use /continue to retry or /cancel to discard it.",
+                                     reply_markup=keys([STOP]))
 
     await transfers.run(message, work)
 
@@ -302,6 +314,7 @@ async def auto_resume(client, uid):
 
 
 forwarding = Forwarding(db.db, run_download)
+menu = Menu(db, ADMINS, LOGIN_SYSTEM, batch_temp.IS_BATCH, forwarding.pending)
 
 
 @Client.on_message(filters.text & filters.private & ~filters.command(["start", "help", "cancel", "login", "logout"]))
@@ -340,6 +353,8 @@ async def save(client: Client, message: Message, target=None, *, job=None, prefe
             return await menu.show(message, "batch", notice="Enter the smaller post number first, for example 42-50.\n\n")
 
         if job is None:
+            if await db.jobs.find_one({"_id": message.from_user.id}, {"_id": 1}):
+                return await unfinished_transfer(message)
             return await forwarding.ask(message, preferred)
 
         if LOGIN_SYSTEM == True:
@@ -454,6 +469,20 @@ async def save(client: Client, message: Message, target=None, *, job=None, prefe
         await menu.show(message, "commands", notice="Command not recognised. Please choose from the list below.\n\n")
 
 
+def download_path(folder, msg, msg_type):
+    media = getattr(msg, msg_type.lower(), None)
+    name = getattr(media, "file_name", None)
+    if not name:
+        return folder  # Pyrogram generates a name for unnamed media.
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(" .") or "media"
+    stem, ext = os.path.splitext(name)
+    if len(ext.encode()) > 32:
+        stem, ext = name, ""
+    # Leave room for Pyrogram's .temp suffix on byte-limited filesystems.
+    stem = stem.encode()[:240 - len(ext.encode())].decode(errors="ignore")
+    return os.path.join(folder, stem + ext)
+
+
 # handle private
 async def handle_private(client: Client, acc, message: Message, chatid: int, msgid: int):
     msg: Message = await acc.get_messages(chatid, msgid)
@@ -478,7 +507,8 @@ async def handle_private(client: Client, acc, message: Message, chatid: int, msg
     smsg = await client.send_message(message.chat.id, '↓ **Preparing your download**   ·   /cancel', reply_to_message_id=message.id)
     message.status_msg, message.next_update, message.stage = smsg, 0, "down"
     try:
-        file = await acc.download_media(msg, file_name=message.transfer_dir, progress=report_progress, progress_args=[message,"down"])
+        file = await acc.download_media(msg, file_name=download_path(message.transfer_dir, msg, msg_type),
+                                        progress=report_progress, progress_args=[message,"down"])
     except Exception as e:
         if ERROR_MESSAGE == True:
             await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML) 
@@ -919,6 +949,7 @@ if __name__ == "__main__":
     ))
     bot.add_handler(MessageHandler(route, filters.private & filters.command(["to", "off"])))
     bot.add_handler(MessageHandler(continue_transfer, filters.private & filters.command("continue")))
+    bot.add_handler(MessageHandler(restart_bot, filters.private & filters.command("restart") & filters.user(ADMINS)))
     bot.add_handler(MessageHandler(
         save,
         filters.private & filters.text & ~filters.command(["start", "help", "cancel", "login", "logout", "broadcast"])

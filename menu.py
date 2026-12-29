@@ -21,6 +21,7 @@ COMMANDS = {
     "off": "Clear your preferred chat",
 }
 ADMIN = {
+    "restart": "Restart the bot",
     "broadcast": "Send a message to all registered users",
 }
 HOME = ("⌂ Home", "home")
@@ -188,8 +189,9 @@ def navigation(rows, path, translate):
 
 
 class Menu:
-    def __init__(self, db, admin, login, tasks):
+    def __init__(self, db, admin, login, tasks, pending=None):
         self.db, self.admin, self.login, self.tasks = db, admin, login, tasks
+        self.pending = pending if pending is not None else {}
         self.contacts = {}
         self.languages = {}
 
@@ -409,6 +411,9 @@ class Menu:
         await self.show(msg, path[-1], notice=notice, path=path, user=query.from_user)
 
     async def stop(self, uid):
+        pending = self.pending.pop(uid, None)
         result = await transfers.stop(uid)
         deleted = await self.db.jobs.delete_one({"_id": uid})
+        if pending and not deleted.deleted_count and result == "There is no active transfer.":
+            return "Request cancelled."
         return "⏹ Transfer cancelled. Saved progress cleared." if deleted.deleted_count else result
