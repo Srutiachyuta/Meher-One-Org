@@ -1,0 +1,12 @@
+.env
+.env.*
+*.env
+!.env.example
+*.session*
+backup/
+downloads/
+*.zip
+__pycache__/
+*.py[cod]
+.venv/
+*.log
