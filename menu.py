@@ -12,6 +12,7 @@ COMMANDS = {
     "start": "Open the main menu",
     "download": "See how to save one post or several posts",
     "status": "Check your account and current download",
+    "continue": "Resume an interrupted transfer",
     "cancel": "Cancel the current transfer and remaining posts",
     "login": "Account login",
     "logout": "Remove your saved login from this bot",
@@ -42,6 +43,7 @@ PARENTS = {"batch": "download", "other": "download", "setup": "forward",
            "support": "help", "issues": "help"}
 GUIDES = {
     "batch": (
+        "Interrupted transfers resume after restart. Use /continue to retry a paused transfer or /cancel to discard it.\n\n"
         "Add the last post number after a hyphen.\n\n"
         "<b>Posts 42–50</b>\n<code>https://t.me/source/42-50</code>"
     ),
@@ -130,9 +132,9 @@ COPY = {
                    "Telegram पोस्ट यहाँ सेव करें या अपने चैनल या ग्रुप में कॉपी भेजें। केवल वही सामग्री सेव और शेयर करें जिसकी अनुमति आपके पास है।",
                    "Telegram posts yahan save karein ya apne channel ya group mein copy bhejein. Sirf wahi content save aur share karein jiski aapko permission hai."),
     "privacy_text": (
-        "The bot stores your Telegram ID, name and preferred chat. If you sign in, it also stores your session and API details.\n\nLogging out of the bot clears saved login details. To end the Telegram session, open Settings → Devices. Earlier chat messages remain visible.",
-        "बॉट आपकी Telegram ID, नाम और पसंदीदा चैट सेव करता है। लॉगिन करने पर सेशन और API विवरण भी सेव होते हैं।\n\nबॉट से लॉग आउट करने पर सेव किए गए लॉगिन विवरण हट जाते हैं। Telegram सेशन बंद करने के लिए Settings → Devices खोलें। पुराने संदेश चैट में रहते हैं।",
-        "Bot aapki Telegram ID, naam aur preferred chat save karta hai. Login par session aur API details bhi save hoti hain.\n\nBot se logout karne par saved login details hat jaati hain. Telegram session band karne ke liye Settings → Devices kholein. Purane messages chat mein rehte hain."),
+        "The bot stores your Telegram ID, name and preferred chat. It keeps the post link, destination and progress until completion or /cancel. If you sign in, it also stores your session and API details.\n\nLogging out of the bot clears saved login details. To end the Telegram session, open Settings → Devices. Earlier chat messages remain visible.",
+        "बॉट आपकी Telegram ID, नाम और पसंदीदा चैट सेव करता है। ट्रांसफ़र पूरा होने या /cancel तक पोस्ट लिंक, गंतव्य और प्रगति सेव रहती है। लॉगिन करने पर सेशन और API विवरण भी सेव होते हैं।\n\nबॉट से लॉग आउट करने पर सेव किए गए लॉगिन विवरण हट जाते हैं। Telegram सेशन बंद करने के लिए Settings → Devices खोलें। पुराने संदेश चैट में रहते हैं।",
+        "Bot aapki Telegram ID, naam aur preferred chat save karta hai. Transfer poora hone ya /cancel tak post link, destination aur progress save rehte hain. Login par session aur API details bhi save hoti hain.\n\nBot se logout karne par saved login details hat jaati hain. Telegram session band karne ke liye Settings → Devices kholein. Purane messages chat mein rehte hain."),
     "support_text": (
         "For help, tap the button below and describe the issue. Never share your OTP, password or session details.",
         "सहायता के लिए नीचे दिए गए बटन पर टैप करके अपनी समस्या बताएँ। OTP, पासवर्ड या सेशन की जानकारी कभी शेयर न करें।",
@@ -254,6 +256,11 @@ class Menu:
             connected = not self.login or bool(await self.db.get_session(uid))
             account = "Shared account" if not self.login else ("Login saved" if connected else "Logged out")
             task = "In progress" if busy else "No active download"
+            job = await self.db.jobs.find_one({"_id": uid})
+            if job:
+                if not busy:
+                    task = "Paused · /continue" if job["paused"] else "Running or recovering"
+                task += f" · {job['saved']} saved · /cancel"
             text = f"<b>Account:</b> {account}\n<b>Download:</b> {task}"
             text += "\n<b>Forwarding:</b> Ask every time"
             if page == "account":
@@ -392,6 +399,7 @@ class Menu:
             self.forget_contact(uid)
             notice = "Shared number removed from memory. Earlier chat messages remain visible.\n\n"
         elif action == "remove":
+            await self.stop(uid)
             self.forget_contact(uid)
             await self.db.col.update_one({"id": uid}, {"$set": {"session": None, "api_id": None, "api_hash": None}})
             path = path[:-1]
@@ -401,4 +409,6 @@ class Menu:
         await self.show(msg, path[-1], notice=notice, path=path, user=query.from_user)
 
     async def stop(self, uid):
-        return await transfers.stop(uid)
+        result = await transfers.stop(uid)
+        deleted = await self.db.jobs.delete_one({"_id": uid})
+        return "⏹ Transfer cancelled. Saved progress cleared." if deleted.deleted_count else result

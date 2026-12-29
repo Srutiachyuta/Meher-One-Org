@@ -8,6 +8,10 @@ import time
 import traceback
 import threading
 import re
+import logging
+from contextlib import suppress
+from pyrogram.types import Chat, User
+from recovery import Job, LeaseLost, recover
 
 import motor.motor_asyncio
 from pyrogram import Client, filters, enums
@@ -104,6 +108,7 @@ class Database:
         return user.get("api_hash") if user else None
 
 db = Database(DB_URI, DB_NAME)
+db.jobs = db.db["transfers_" + str(int(BOT_TOKEN.split(":")[0]))]
 
 # =========================
 # Meher One Org Account Session
@@ -222,13 +227,13 @@ async def route(client, message):
     await menu.show(message, "forward", notice="✓ Preferred chat saved. You will still be asked for every link.\n\n")
 
 
-async def auto_copy(client, message, sent, target):
-    if not target or not sent:
+async def auto_copy(client, message, sent_id, target):
+    if not target or not sent_id:
         return
     try:
         if not await eligible(client, target, message.from_user.id):
             raise PermissionError
-        await client.copy_message(target, sent.chat.id, sent.id)
+        await client.copy_message(target, message.chat.id, sent_id)
         return True
     except Exception:
         await message.reply_text(f"Unable to forward to `{target}`. Forwarding has stopped for this request. Check admin and posting rights.", reply_markup=keys([HOME, FORWARD]))
@@ -237,22 +242,70 @@ async def auto_copy(client, message, sent, target):
 # cancel command
 @Client.on_message(filters.command(["cancel"]))
 async def send_cancel(client: Client, message: Message):
-    if forwarding.pending.pop(message.from_user.id, None):
+    pending = forwarding.pending.pop(message.from_user.id, None)
+    result = await menu.stop(message.from_user.id)
+    if pending and result == "There is no active transfer.":
         return await message.reply_text("Request cancelled.", reply_markup=keys([HOME]))
-    await message.reply_text(await menu.stop(message.from_user.id), reply_markup=keys([HOME]))
+    await message.reply_text(result, reply_markup=keys([HOME]))
 
-async def run_download(client, message, target):
+async def run_download(client, message, target=None, *, resume=False, automatic=False):
+    uid = message.from_user.id
+    if automatic and uid in transfers.active:
+        return
+
+    async def work():
+        job = Job(db.jobs, uid)
+        if resume:
+            if not await job.claim(automatic):
+                if not automatic:
+                    existing = await db.jobs.find_one({"_id": uid})
+                    await message.reply_text("Already running or waiting for restart recovery. Check /status in a minute."
+                                             if existing else "No saved transfer to continue.")
+                return
+            message.text = job.data["link"]
+            if automatic:
+                message.id = job.data["message_id"]
+        elif not await job.create(str(message.text).strip(), message.id, target):
+            return await message.reply_text("You have an unfinished transfer. Use /continue or /cancel first.")
+
+        async def deliver():
+            if resume:
+                await message.reply_text(f"Resuming transfer · {job.data['saved']} already saved. /cancel")
+            await save(client, message, job.data["target"], job=job)
+
+        try:
+            await job.run(deliver())
+        except LeaseLost:
+            return
+        except Exception:
+            logging.exception("Transfer interrupted")
+        finally:
+            batch_temp.IS_BATCH[uid] = True
+        if job.data is not None:
+            await job.update(paused=True, expires=0)
+            await message.reply_text("Transfer paused. Use /continue to retry or /cancel to discard it.")
+
+    await transfers.run(message, work)
+
+
+async def continue_transfer(client, message):
+    await run_download(client, message, resume=True)
+
+
+async def auto_resume(client, uid):
     try:
-        await transfers.run(message, lambda: save(client, message, target, confirmed=True))
-    finally:
-        batch_temp.IS_BATCH[message.from_user.id] = True
+        message = Message(client=client, id=0, from_user=User(id=uid, first_name=""),
+                          chat=Chat(id=uid, type=enums.ChatType.PRIVATE))
+        await run_download(client, message, resume=True, automatic=True)
+    except Exception:
+        logging.exception("Automatic transfer recovery failed")
 
 
 forwarding = Forwarding(db.db, run_download)
 
 
 @Client.on_message(filters.text & filters.private & ~filters.command(["start", "help", "cancel", "login", "logout"]))
-async def save(client: Client, message: Message, target=None, *, confirmed=False, preferred=None):
+async def save(client: Client, message: Message, target=None, *, job=None, preferred=None):
     # Joining chat
     if ("https://t.me/+" in message.text or "https://t.me/joinchat/" in message.text) and LOGIN_SYSTEM == False:
         if BeastXUser is None:
@@ -286,7 +339,7 @@ async def save(client: Client, message: Message, target=None, *, confirmed=False
         if fromID < 1 or toID < fromID:
             return await menu.show(message, "batch", notice="Enter the smaller post number first, for example 42-50.\n\n")
 
-        if not confirmed:
+        if job is None:
             return await forwarding.ask(message, preferred)
 
         if LOGIN_SYSTEM == True:
@@ -309,20 +362,25 @@ async def save(client: Client, message: Message, target=None, *, confirmed=False
             acc = BeastXUser
 				
         batch_temp.IS_BATCH[message.from_user.id] = False
-        saved_count = copied_count = 0
-        forward_enabled = target is not None
-        for msgid in range(fromID, toID+1):
+        state = job.data
+        saved_count, copied_count = state["saved"], state["copied"]
+        forward_enabled = state["forward"]
+        for msgid in range(state.get("next", fromID), toID+1):
             if batch_temp.IS_BATCH.get(message.from_user.id): break
             sent = None
             
             # private
-            if "https://t.me/c/" in message.text:
+            if state["pending_copy"] is not None:
+                # The private message was delivered before the restart.
+                pass
+            elif "https://t.me/c/" in message.text:
                 chatid = int("-100" + datas[4])
                 try:
                     sent = await handle_private(client, acc, message, chatid, msgid)
                 except Exception as e:
                     if ERROR_MESSAGE == True:
                         await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id)
+                    return
     
             # bot
             elif "https://t.me/b/" in message.text:
@@ -332,6 +390,7 @@ async def save(client: Client, message: Message, target=None, *, confirmed=False
                 except Exception as e:
                     if ERROR_MESSAGE == True:
                         await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id)
+                    return
             
             # public
             else:
@@ -358,16 +417,29 @@ async def save(client: Client, message: Message, target=None, *, confirmed=False
                     except Exception as e:
                         if ERROR_MESSAGE == True:
                             await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id)
+                        return
 
             if sent:
                 saved_count += 1
                 if forward_enabled:
-                    forward_enabled = await auto_copy(client, message, sent, target)
-                    if forward_enabled:
-                        copied_count += 1
+                    await job.update(saved=saved_count, pending_copy=sent.id, next=msgid)
+            if state["pending_copy"] is not None:
+                forward_enabled = await auto_copy(client, message, state["pending_copy"], target)
+                if forward_enabled:
+                    copied_count += 1
+            await job.update(next=msgid + 1, saved=saved_count, copied=copied_count,
+                             forward=forward_enabled, pending_copy=None)
+            # Record delivery before making another Telegram request.
+            status = getattr(message, "status_msg", None)
+            if status:
+                with suppress(Exception):
+                    await status.delete()
+                message.status_msg = None
             # wait time
             if msgid != toID:
                 await asyncio.sleep(WAITING_TIME)
+        else:
+            await job.finish()
         stopped = batch_temp.IS_BATCH.get(message.from_user.id)
         batch_temp.IS_BATCH[message.from_user.id] = True
         total = toID - fromID + 1
@@ -392,13 +464,15 @@ async def handle_private(client: Client, acc, message: Message, chatid: int, msg
     chat = message.chat.id
     if batch_temp.IS_BATCH.get(message.from_user.id): return 
     if "Text" == msg_type:
+        if not msg.text:
+            return
         try:
             outgoing = branded_copy(msg)
             return await client.send_message(chat, outgoing.text, entities=outgoing.entities, reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML if outgoing is msg else enums.ParseMode.DISABLED)
         except Exception as e:
             if ERROR_MESSAGE == True:
                 await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML)
-            return 
+            raise RuntimeError("Text delivery failed") from e
 
     sent = None
     smsg = await client.send_message(message.chat.id, '↓ **Preparing your download**   ·   /cancel', reply_to_message_id=message.id)
@@ -409,12 +483,12 @@ async def handle_private(client: Client, acc, message: Message, chatid: int, msg
         if ERROR_MESSAGE == True:
             await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML) 
         await smsg.delete()
-        return
+        raise RuntimeError("Download failed") from e
     if not file or batch_temp.IS_BATCH.get(message.from_user.id):
         if file and os.path.isfile(file):
             os.remove(file)
         await smsg.delete()
-        return
+        raise RuntimeError("Download interrupted")
     await progress(0, os.path.getsize(file), message, "up")
 
     outgoing = branded_copy(msg)
@@ -492,7 +566,10 @@ async def handle_private(client: Client, acc, message: Message, chatid: int, msg
     
     if os.path.isfile(file):
         os.remove(file)
-    await client.delete_messages(message.chat.id,[smsg.id])
+    if not sent:
+        with suppress(Exception):
+            await smsg.delete()
+        raise RuntimeError("Upload failed")
     return sent
 
 
@@ -569,6 +646,7 @@ LOGIN_INPUT = PLAIN_TEXT | filters.command(["cancel"])
 API_ID_INPUT = PLAIN_TEXT | filters.command(["skip", "cancel"])
 
 async def logout(client, message):
+    await menu.stop(message.from_user.id)
     menu.forget_contact(message.from_user.id)
     forwarding.pending.pop(message.from_user.id, None)
     user_data = await db.get_session(message.from_user.id)
@@ -774,9 +852,12 @@ class Bot(ParallelUpload, Client):
     async def start(self, *args, **kwargs):
         await super().start(*args, **kwargs)
         await publish_commands(self, ADMINS, LOGIN_SYSTEM)
+        self.recovery = asyncio.create_task(recover(db.jobs, lambda uid: auto_resume(self, uid)))
         print("Meher One Org Bot Started")
 
     async def stop(self, *args):
+        self.recovery.cancel()
+        await asyncio.gather(self.recovery, return_exceptions=True)
         await super().stop()
         print("Meher One Org Bot Stopped")
 
@@ -837,6 +918,7 @@ if __name__ == "__main__":
         filters.private & filters.command(["login"])
     ))
     bot.add_handler(MessageHandler(route, filters.private & filters.command(["to", "off"])))
+    bot.add_handler(MessageHandler(continue_transfer, filters.private & filters.command("continue")))
     bot.add_handler(MessageHandler(
         save,
         filters.private & filters.text & ~filters.command(["start", "help", "cancel", "login", "logout", "broadcast"])
