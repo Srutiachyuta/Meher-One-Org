@@ -16,7 +16,7 @@ from forwarding import Forwarding, eligible
 from credits import branded_copy
 from transfer_speed import CLIENT_OPTIONS, background_progress
 from transfer_control import transfers
-from parallel_media import MediaClient, ParallelUpload
+from parallel_media import ParallelUpload
 from menu import Menu, HOME, FORWARD, ACCOUNT, keys, publish_commands
 from pyrogram.errors import (
     FloodWait, UserIsBlocked, InputUserDeactivated, UserAlreadyParticipant,
@@ -109,7 +109,7 @@ db = Database(DB_URI, DB_NAME)
 # Meher One Org Account Session
 # =========================
 if STRING_SESSION and not LOGIN_SYSTEM:
-    BeastXUser = MediaClient("beastx", api_id=API_ID, api_hash=API_HASH, session_string=STRING_SESSION)
+    BeastXUser = Client("beastx", api_id=API_ID, api_hash=API_HASH, session_string=STRING_SESSION)
     BeastXUser.start()
 else:
     BeastXUser = None
@@ -155,8 +155,7 @@ class batch_temp(object):
 menu = Menu(db, ADMINS, LOGIN_SYSTEM, batch_temp.IS_BATCH)
 
 
-@background_progress
-async def progress(current, total, message, stage):
+async def report_progress(current, total, message, stage):
     if not total:
         return
     now = time.monotonic()
@@ -175,6 +174,9 @@ async def progress(current, total, message, stage):
     except Exception:
         # A deleted progress message must not interrupt a transfer.
         pass
+
+
+progress = background_progress(report_progress)  # Uploads only
 
 
 # start command
@@ -295,7 +297,7 @@ async def save(client: Client, message: Message, target=None, *, confirmed=False
             api_id = int(await db.get_api_id(message.from_user.id))
             api_hash = await db.get_api_hash(message.from_user.id)
             try:
-                acc = MediaClient("saverestricted", session_string=user_data, api_hash=api_hash, api_id=api_id)
+                acc = Client("saverestricted", session_string=user_data, api_hash=api_hash, api_id=api_id)
                 message.transfer_client = acc
                 await acc.connect()
             except Exception:
@@ -402,7 +404,7 @@ async def handle_private(client: Client, acc, message: Message, chatid: int, msg
     smsg = await client.send_message(message.chat.id, '↓ **Preparing your download**   ·   /cancel', reply_to_message_id=message.id)
     message.status_msg, message.next_update, message.stage = smsg, 0, "down"
     try:
-        file = await acc.download_media(msg, file_name=message.transfer_dir, progress=progress, progress_args=[message,"down"])
+        file = await acc.download_media(msg, file_name=message.transfer_dir, progress=report_progress, progress_args=[message,"down"])
     except Exception as e:
         if ERROR_MESSAGE == True:
             await client.send_message(message.chat.id, f"Error: {e}", reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML) 

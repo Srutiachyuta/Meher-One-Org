@@ -1,17 +1,15 @@
-"""Bounded parallel transfers for large local media on Pyrofork 2.3.45."""
+"""Bounded parallel uploads for large local media on Pyrofork 2.3.45."""
 import asyncio
 import logging
-from contextlib import aclosing
 from pathlib import Path
 
-from pyrogram import Client, raw
+from pyrogram import raw
 from pyrogram.session import Session
 
 from transfer_speed import ENABLED
 
 MIB = 1024 * 1024
 MIN_SIZE = 32 * MIB
-DOWNLOAD_LANES = 3
 UPLOAD_LANES = 6
 PART = MIB // 2
 log = logging.getLogger(__name__)
@@ -26,56 +24,6 @@ async def _workers(count, worker):
             if not task.done() and not task.cancelled():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-
-
-class MediaClient(Client):
-    def __init__(self, *args, **kwargs):
-        if ENABLED:
-            kwargs.setdefault("max_concurrent_transmissions", DOWNLOAD_LANES)
-        super().__init__(*args, **kwargs)
-
-    async def handle_download(self, packet):
-        file_id, folder, name, memory, size, report, args = packet
-        if (not ENABLED or memory or not size or size < MIN_SIZE or not report
-                or not name or Path(name).name != name or not asyncio.iscoroutinefunction(report)):
-            return await super().handle_download(packet)
-
-        destination = Path(folder).resolve() / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        partial = destination.with_name(name + ".temp")
-        chunks = (size + MIB - 1) // MIB
-        completed = 0
-
-        async def fetch(index):
-            nonlocal completed
-            start = chunks * index // DOWNLOAD_LANES
-            stop = chunks * (index + 1) // DOWNLOAD_LANES
-            position = start * MIB
-            end = min(size, stop * MIB)
-            # Pyrofork get_file uses MiB offsets and limits. The seek/write pair
-            # runs without yielding, so the three ranges share one file safely.
-            async with aclosing(self.get_file(file_id, size, stop - start, start)) as stream:
-                async for data in stream:
-                    if not data or len(data) != min(MIB, end - position):
-                        raise EOFError("Unexpected Telegram chunk size")
-                    output.seek(position)
-                    output.write(data)
-                    position += len(data)
-                    completed += len(data)
-                    await report(completed, size, *args)
-            if position != end:
-                raise EOFError("Incomplete Telegram range")
-
-        try:
-            with partial.open("wb") as output:
-                await _workers(DOWNLOAD_LANES, fetch)
-            partial.replace(destination)
-            return str(destination)
-        except (EOFError, ConnectionError, asyncio.TimeoutError) as exc:
-            log.warning("Using standard download after %s", type(exc).__name__)
-        finally:
-            partial.unlink(missing_ok=True)
-        return await super().handle_download(packet)
 
 
 class ParallelUpload:
